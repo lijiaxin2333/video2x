@@ -27,6 +27,42 @@ option(VIDEO2X_ENABLE_NATIVE "Enable optimizations for the native architecture" 
 option(VIDEO2X_ENABLE_X86_64_V4 "Enable x86-64-v4 (AVX-512) optimizations" OFF)
 option(VIDEO2X_ENABLE_X86_64_V3 "Enable x86-64-v3 (AVX2) optimizations" OFF)
 
+find_package(OpenMP QUIET COMPONENTS CXX)
+if(NOT TARGET OpenMP::OpenMP_CXX)
+    add_library(OpenMP::OpenMP_CXX INTERFACE IMPORTED)
+endif()
+
+if(APPLE)
+    # 预先为 FindVulkan 提供常见的 MoltenVK 安装路径，减少手动配置
+    set(_video2x_vulkan_include_hints)
+    set(_video2x_vulkan_lib_hints)
+    if(DEFINED ENV{VULKAN_SDK})
+        list(APPEND _video2x_vulkan_include_hints
+            "$ENV{VULKAN_SDK}/include"
+            "$ENV{VULKAN_SDK}/macOS/include"
+        )
+        list(APPEND _video2x_vulkan_lib_hints
+            "$ENV{VULKAN_SDK}/lib"
+            "$ENV{VULKAN_SDK}/macOS/lib"
+        )
+    endif()
+    list(APPEND _video2x_vulkan_include_hints /opt/homebrew/include /usr/local/include)
+    list(APPEND _video2x_vulkan_lib_hints /opt/homebrew/lib /usr/local/lib)
+
+    find_path(_video2x_vulkan_include vulkan/vulkan.h HINTS ${_video2x_vulkan_include_hints})
+    if(_video2x_vulkan_include AND NOT Vulkan_INCLUDE_DIR)
+        set(Vulkan_INCLUDE_DIR "${_video2x_vulkan_include}" CACHE PATH "MoltenVK/Vulkan headers" FORCE)
+    endif()
+
+    find_library(_video2x_vulkan_library
+        NAMES vulkan MoltenVK
+        HINTS ${_video2x_vulkan_lib_hints}
+    )
+    if(_video2x_vulkan_library AND NOT Vulkan_LIBRARY)
+        set(Vulkan_LIBRARY "${_video2x_vulkan_library}" CACHE FILEPATH "MoltenVK/Vulkan library" FORCE)
+    endif()
+endif()
+
 # Enable extra compiler warnings
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     add_compile_options(/W4 /permissive-)
@@ -41,7 +77,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_link_options(/LTCG /OPT:REF /OPT:ICF)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         add_compile_options(-O3 -ffunction-sections -fdata-sections)
-        add_link_options(-Wl,-s -flto -Wl,--gc-sections)
+        add_link_options(-Wl,-s -flto)
     endif()
 endif()
 
@@ -113,6 +149,11 @@ target_include_directories(libvideo2x PRIVATE
 # Add the export definition for the exported symbols
 target_compile_definitions(libvideo2x PRIVATE LIBVIDEO2X_EXPORTS)
 
+if(NOT APPLE)
+    # 在 Linux 等非 macOS 平台启用节段回收
+    target_link_options(libvideo2x PRIVATE -Wl,--gc-sections)
+endif()
+
 # Set debug compile options
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     target_compile_options(libvideo2x PRIVATE $<$<CONFIG:Debug>:/Zi /Od /MDd>)
@@ -160,6 +201,16 @@ else()
         ${libavutil_LIBRARIES}
         ${libswscale_LIBRARIES}
     )
+
+    if(APPLE)
+        target_link_directories(libvideo2x PRIVATE
+            ${libavcodec_LIBRARY_DIRS}
+            ${libavfilter_LIBRARY_DIRS}
+            ${libavformat_LIBRARY_DIRS}
+            ${libavutil_LIBRARY_DIRS}
+            ${libswscale_LIBRARY_DIRS}
+        )
+    endif()
 endif()
 
 # ncnn
@@ -415,6 +466,11 @@ if(VIDEO2X_BUILD_CLI)
     # Link the executable with the shared library
     target_link_libraries(video2x PRIVATE libvideo2x)
 
+    if(NOT APPLE)
+        # 仅在非 macOS 平台启用链接器节段回收
+        target_link_options(video2x PRIVATE -Wl,--gc-sections)
+    endif()
+
     # Set debug compile options
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         target_compile_options(video2x PRIVATE $<$<CONFIG:Debug>:/Zi /Od /MDd>)
@@ -439,6 +495,13 @@ if(VIDEO2X_BUILD_CLI)
             ${libavutil_INCLUDE_DIRS}
         )
         target_link_libraries(video2x PRIVATE ${libavcodec_LIBRARIES} ${libavutil_LIBRARIES})
+
+        if(APPLE)
+            target_link_directories(video2x PRIVATE
+                ${libavcodec_LIBRARY_DIRS}
+                ${libavfilter_LIBRARY_DIRS}
+            )
+        endif()
     endif()
 
     # spdlog

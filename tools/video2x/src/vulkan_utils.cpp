@@ -1,18 +1,85 @@
+#ifndef VK_ENABLE_BETA_EXTENSIONS
+#define VK_ENABLE_BETA_EXTENSIONS
+#endif
 #include "vulkan_utils.h"
 
+#include <cstring>
 #include <iostream>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <vulkan/vulkan_metal.h>
+#endif
+
 #include <libvideo2x/logger_manager.h>
 
+namespace {
+
+#if defined(__APPLE__)
+bool has_extension(const std::vector<VkExtensionProperties>& extensions, const char* name) {
+    for (const auto& ext : extensions) {
+        if (std::strcmp(ext.extensionName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+} // namespace
+
 static int enumerate_vulkan_devices(VkInstance* instance, std::vector<VkPhysicalDevice>& devices) {
-    // Create a Vulkan instance
+    VkApplicationInfo app_info{};
+    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app_info.pApplicationName = "video2x";
+    app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    app_info.pEngineName = "video2x";
+    app_info.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+    app_info.apiVersion = VK_API_VERSION_1_0;
+
     VkInstanceCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    create_info.pApplicationInfo = &app_info;
+
+#if defined(__APPLE__)
+    uint32_t extension_count = 0;
+    std::vector<VkExtensionProperties> available_extensions;
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &extension_count, nullptr) == VK_SUCCESS && extension_count > 0) {
+        available_extensions.resize(extension_count);
+        if (vkEnumerateInstanceExtensionProperties(nullptr, &extension_count, available_extensions.data()) != VK_SUCCESS) {
+            available_extensions.clear();
+        }
+    }
+
+    std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME};
+
+    const auto try_add = [&](const char* name) {
+        if (available_extensions.empty() || has_extension(available_extensions, name)) {
+            extensions.push_back(name);
+            return true;
+        }
+        video2x::logger()->warn("Vulkan instance extension {} not available on this system.", name);
+        return false;
+    };
+
+    if (!try_add("VK_MVK_macos_surface")) {
+        try_add(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
+    }
+
+    try_add(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    if (try_add(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        create_info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+
+    create_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    create_info.ppEnabledExtensionNames = extensions.data();
+#endif
 
     VkResult result = vkCreateInstance(&create_info, nullptr, instance);
     if (result != VK_SUCCESS) {
-        video2x::logger()->error("Failed to create Vulkan instance.");
+        video2x::logger()->error(
+            "Failed to create Vulkan instance. VkResult={}", static_cast<int32_t>(result)
+        );
         return -1;
     }
 

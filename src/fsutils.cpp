@@ -3,6 +3,9 @@
 #if _WIN32
 #include <Windows.h>
 #include <cwchar>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <vector>
 #else
 #include <unistd.h>
 #include <cstring>
@@ -39,8 +42,29 @@ static std::filesystem::path get_executable_directory() {
     // Create a std::filesystem::path from the filepath and return its parent path
     std::filesystem::path execpath(filepath.data());
     return execpath.parent_path();
+#elif defined(__APPLE__)
+static std::filesystem::path get_executable_directory() {
+    uint32_t size = 0;
+    if (_NSGetExecutablePath(nullptr, &size) != -1) {
+        // Unexpected success with nullptr buffer; continue anyway
+    }
+
+    std::vector<char> buffer(size);
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+        logger()->error("Error getting executable path via _NSGetExecutablePath");
+        return std::filesystem::path();
+    }
+
+    std::error_code ec;
+    std::filesystem::path execpath = std::filesystem::weakly_canonical(buffer.data(), ec);
+    if (ec) {
+        logger()->error("Error canonicalizing executable path: {}", ec.message());
+        execpath = std::filesystem::path(buffer.data());
+    }
+
+    return execpath.parent_path();
 }
-#else   // _WIN32
+#else   // Linux and other Unix-like
 static std::filesystem::path get_executable_directory() {
     std::error_code ec;
     std::filesystem::path filepath = std::filesystem::read_symlink("/proc/self/exe", ec);
